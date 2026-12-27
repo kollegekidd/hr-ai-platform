@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react';
 import { X, Upload, ArrowLeft, ArrowRight, Check, FileText } from 'lucide-react';
-import { PDFParse } from 'pdf-parse';
+import { hrApi } from '../../api/client';
 import mammoth from 'mammoth';
 
 const emptyCandidate = { full_name: '', email: '', phone: '', skills: '', experience_years: '', resume_text: '' };
@@ -40,15 +40,6 @@ function isPracticeReview(text) {
 function hasResumeSignals(text) {
   const lower = text.toLowerCase();
   return resumeMarkers.some(marker => lower.includes(marker)) || /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(text);
-}
-
-function buildFallbackEmail(fullName) {
-  const slug = normalize(fullName)
-    .toLowerCase()
-    .replace(/ё/g, 'e')
-    .replace(/[^a-zа-я0-9]+/gi, '.')
-    .replace(/^\.+|\.+$/g, '') || 'candidate';
-  return `${slug}.${Date.now()}@candidate.local`;
 }
 
 function extractFullName(text) {
@@ -101,9 +92,10 @@ function extractExperienceYears(text) {
   return '0';
 }
 
-export default function CandidateWizard({ onClose, onSave }) {
-  const [step, setStep] = useState(1);
-  const [candidate, setCandidate] = useState(emptyCandidate);
+export default function CandidateWizard({ onClose, onSave, initialData }) {
+  const [step, setStep] = useState(initialData ? 2 : 1);
+  const [candidate, setCandidate] = useState(initialData || emptyCandidate);
+  const [notes, setNotes] = useState([]);
   const [dragActive, setDragActive] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [processingStatus, setProcessingStatus] = useState('');
@@ -111,44 +103,24 @@ export default function CandidateWizard({ onClose, onSave }) {
   const fileInputRef = useRef(null);
 
   const processFile = async (file) => {
+    if (processing) return;
     setProcessing(true);
     setProcessingStatus(`Чтение файла: ${file.name}...`);
     try {
       let text = '';
       const fileName = file.name.toLowerCase();
 
-      if (fileName.endsWith('.pdf')) {
-        setProcessingStatus('Парсинг PDF...');
-        try {
-          const arrayBuffer = await file.arrayBuffer();
-          const uint8Array = new Uint8Array(arrayBuffer);
-          const parser = new PDFParse({ data: uint8Array });
-          const textResult = await parser.getText();
-          text = textResult.text;
-          await parser.destroy();
-        } catch (pdfError) {
-          console.warn('PDF parsing failed, using mock data:', pdfError.message);
-          // Mock data для демонстрации при ошибке парсинга
-          text = `Mock Resume Data
-
-Имя: Иван Иванов
-Email: ivanov@example.com
-Телефон: +7 999 123-45-67
-
-Навыки:
-- Python, Django, FastAPI
-- PostgreSQL, Redis
-- Docker, Kubernetes
-- Git, CI/CD
-
-Опыт работы:
-Senior Python Developer - 5 лет
-Разработка веб-приложений, микросервисов, работа с базами данных.
-
-Образование:
-Высшее техническое, МГУ`;
+      if (/\.(pdf|docx)$/.test(fileName)) {
+        setProcessingStatus('Читаем резюме и сверяем сведения с текстом…');
+        const { warnings, ...draft } = await hrApi.resumePreview(file);
+        if (isPracticeReview(draft.resume_text) && !hasResumeSignals(draft.resume_text)) {
+          throw new Error('Документ похож на отзыв о практике. Выберите резюме.');
         }
-      } else if (fileName.endsWith('.doc') || fileName.endsWith('.docx')) {
+        setNotes(warnings);
+        setCandidate({ ...draft, experience_years: draft.experience_years ?? '', skills: draft.skills.join(', ') });
+        setStep(2);
+        return;
+      } else if (fileName.endsWith('.doc')) {
         setProcessingStatus('Парсинг Word документа...');
         const arrayBuffer = await file.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer });
@@ -165,7 +137,9 @@ Senior Python Developer - 5 лет
     } catch (err) {
       console.error('File processing error:', err);
       alert('Ошибка при обработке файла: ' + err.message);
+      } finally {
       setProcessing(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -193,11 +167,7 @@ Senior Python Developer - 5 лет
       if (!parsedCandidate.full_name) {
         throw new Error('Не удалось определить ФИО кандидата. Проверьте, что загружен именно файл резюме.');
       }
-      if (!parsedCandidate.email) {
-        parsedCandidate.email = buildFallbackEmail(parsedCandidate.full_name);
-        setProcessingStatus('Email не найден — создан временный адрес, проверьте его перед сохранением.');
-      }
-
+      setNotes(parsedCandidate.email ? [] : ['Уточните почту у кандидата.']);
       setCandidate(parsedCandidate);
       setProcessingStatus('Данные извлечены. Проверьте их перед сохранением.');
       setTimeout(() => setStep(2), 800);
@@ -222,13 +192,16 @@ Senior Python Developer - 5 лет
   };
 
   const nextStep = () => {
-    if (step === 1 && candidate.full_name && candidate.email) setStep(2);
-    else if (step === 1) alert('Пожалуйста, заполните имя и email');
+    setStep(2);
   };
 
   const prevStep = () => setStep(prev => Math.max(prev - 1, 1));
 
   const handleSave = async () => {
+    if (candidate.experience_years === '') {
+      alert('Укажите стаж. Если опыта нет, укажите ноль.');
+      return;
+    }
     if (!candidate.full_name || !candidate.email) {
       alert('Пожалуйста, заполните имя и email');
       return;
@@ -315,6 +288,7 @@ Senior Python Developer - 5 лет
         {step === 2 && (
           <div style={{ padding: '24px' }}>
             <h3 style={{ marginBottom: '16px' }}>Проверьте данные кандидата</h3>
+            {notes.map(note => <p role="status" key={note}>{note}</p>)}
             <div style={{ display: 'grid', gap: '16px' }}>
               <div>
                 <label style={{ display: 'block', marginBottom: '6px', fontWeight: '500' }}>ФИО *</label>
@@ -361,7 +335,7 @@ Senior Python Developer - 5 лет
             <button onClick={prevStep} className="secondary-button"><ArrowLeft size={18} /> Назад</button>
           ) : <div />}
           {step === 1 && !processing && (
-            <button onClick={nextStep} className="primary-button" disabled={!candidate.full_name || !candidate.email}>Далее <ArrowRight size={18} /></button>
+            <button onClick={nextStep} className="primary-button">Заполнить вручную <ArrowRight size={18} /></button>
           )}
           {step === 2 && (
             <button onClick={handleSave} className="primary-button" disabled={saving} style={{ background: saving ? '#94a3b8' : '#166534' }}>

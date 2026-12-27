@@ -1,5 +1,9 @@
 """Candidate API routes - Controller layer"""
-from fastapi import APIRouter, Depends
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+from qdrant_client.http.exceptions import ApiException
+from app.services.candidate import resume_ai, search
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -7,6 +11,33 @@ from app.schemas import Candidate, CandidateCreate, CandidateUpdate
 from app.services.candidate.service import CandidateService
 
 router = APIRouter(prefix="/candidates", tags=["candidates"])
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=400, pattern=r"\S")
+
+
+@router.post("/resume-preview")
+async def resume_preview(file: UploadFile):
+    name = (file.filename or "").lower()
+    if not name.endswith((".pdf", ".docx")):
+        raise HTTPException(415, "Выберите PDF или DOCX.")
+    data = await file.read(10 * 1024**2 + 1)
+    if not data or len(data) > 10 * 1024**2:
+        raise HTTPException(413, "Файл пуст или слишком большой.")
+    try:
+        return await resume_ai.preview("resume." + name.rsplit(".", 1)[1], data)
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        raise HTTPException(503, "Не удалось прочитать резюме. Доступен ручной ввод.") from exc
+
+
+@router.post("/semantic-search")
+async def semantic_search(payload: SearchRequest, db: Session = Depends(get_db)):
+    candidates = CandidateService.list_candidates(db)
+    try:
+        return await search.search(candidates, payload.query.strip())
+    except (ApiException, httpx.HTTPError, ValueError, KeyError) as exc:
+        raise HTTPException(503, "Поиск по смыслу недоступен. Попробуйте обычный поиск.") from exc
 
 
 @router.post("", response_model=Candidate)

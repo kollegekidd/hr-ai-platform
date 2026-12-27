@@ -110,6 +110,18 @@ export const hrApi = {
   },
   getVacancy: (id) => apiRequest(`/api/vacancies/${id}`),
   candidates: () => apiRequest('/api/candidates'),
+  resumePreview: async (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    const response = await fetch(API_URL + '/api/candidates/resume-preview', {
+      method: 'POST', headers: getAuthHeaders(), body: form,
+    });
+    if (!response.ok) throw new Error('Проверьте файл или заполните данные вручную.');
+    return response.json();
+  },
+  searchExperience: query => apiRequest('/api/candidates/semantic-search', {
+    method: 'POST', body: JSON.stringify({ query }),
+  }),
   getCandidate: (id) => apiRequest(`/api/candidates/${id}`),
   applications: () => apiRequest('/api/applications'),
   seedDemo: () => apiRequest('/api/demo-seed', { method: 'POST' }),

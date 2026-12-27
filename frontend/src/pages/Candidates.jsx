@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { UserPlus, Plus, Trash2, Edit2, X, Check, Search, Mail, Phone, Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import { hrApi } from '../api/client';
 import CandidateWizard from '../components/CandidateWizard';
+import { evidence } from './experience.mjs';
 
 const emptyCandidate = { full_name: '', email: '', phone: '', skills: '', experience_years: '', resume_text: '' };
 const ITEMS_PER_PAGE = 12; // Количество элементов на странице
@@ -27,10 +28,29 @@ export default function CandidatesPage() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
+  const [hits, setHits] = useState(null);
+  const [period, setPeriod] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [problem, setProblem] = useState('');
+  const findExperience = async () => {
+    setSearching(true);
+    setProblem('');
+    try {
+      setHits(await hrApi.searchExperience(searchQuery.trim()));
+      setCurrentPage(1);
+    } catch {
+      setProblem('Поиск по смыслу недоступен. Можно искать по имени или навыкам.');
+    } finally {
+      setSearching(false);
+    }
+  };
+
   const loadCandidates = async () => {
     try {
       const data = await hrApi.candidates();
       setCandidates(data);
+      setHits(null);
+      setSearchQuery('');
     } catch (err) {
       console.error('Failed to load candidates:', err);
     } finally {
@@ -96,12 +116,18 @@ export default function CandidatesPage() {
       setEditingId(null);
       await loadCandidates();
     } catch (err) {
-      alert('Ошибка при сохранении кандидата');
+      throw err;
     }
   };
 
   const filteredCandidates = useMemo(() => 
-    candidates.filter(c => {
+    period && debouncedSearch.trim() ? candidates.flatMap(person => {
+      const excerpt = evidence(person, debouncedSearch, period);
+      return excerpt ? [{ ...person, excerpt }] : [];
+    }) : hits ? hits.map(hit => {
+      const person = candidates.find(c => c.id === hit.id);
+      return person && { ...person, excerpt: hit.excerpt };
+    }).filter(Boolean) : candidates.filter(c => {
       const matchesSearch =
         c.full_name.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
         c.email.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
@@ -109,7 +135,7 @@ export default function CandidatesPage() {
 
       return matchesSearch;
     }),
-    [candidates, debouncedSearch]
+    [candidates, debouncedSearch, hits, period]
   );
 
   // Вычисляем данные для текущей страницы
@@ -162,12 +188,29 @@ export default function CandidatesPage() {
         <Search size={18} />
         <input
           type="text"
-          placeholder="Поиск по имени, email или навыкам..."
+          placeholder={period ? "Навык, например Kubernetes" : "Имя, почта, навык или описание опыта"} disabled={searching} maxLength={400}
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
+          onChange={(e) => { setSearchQuery(e.target.value); setHits(null); setProblem(''); }}
         />
       </div>
 
+      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, margin: "12px 0 20px" }}>
+        <select className="secondary-button" aria-label="Период проекта" disabled={searching} value={period}
+          onChange={e => { setPeriod(e.target.value); setHits(null); setCurrentPage(1); setProblem(''); }}>
+          <option value="">Все периоды</option>
+          <option value="12">Проекты за последний год</option>
+          <option value="24">Проекты за два года</option>
+          <option value="36">Проекты за три года</option>
+          <option value="unknown">Уточнить дату или задачу</option>
+        </select>
+        {period && !searchQuery.trim() && <span>Укажите навык</span>}
+        {!period && <button className="secondary-button" disabled={searching || !searchQuery.trim()} onClick={findExperience}>
+          <Search size={16} /> {searching ? 'Ищем в резюме…' : 'Искать по смыслу'}
+        </button>}
+        {hits && <button className="secondary-button" onClick={() => { setHits(null); setSearchQuery(''); }}><X size={16}/> Сбросить</button>}
+        {problem && <p role="alert">{problem}</p>}
+        {hits && <p>Резюме в порядке сходства с запросом</p>}
+      </div>
       {showWizard && (
         <CandidateWizard 
           onClose={() => setShowWizard(false)} 
@@ -202,6 +245,7 @@ export default function CandidatesPage() {
                 </div>
                 <div className="card-body">
                   <h3>{c.full_name}</h3>
+                  {c.excerpt && <p style={{ overflowWrap: 'anywhere', whiteSpace: 'normal', fontSize: 14 }}>{c.excerpt}</p>}
                   <div className="contact-info">
                     <span><Mail size={14} /> {c.email}</span>
                   </div>
